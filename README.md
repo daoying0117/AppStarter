@@ -89,3 +89,9 @@ https://github.com/daoying0117/AppStarter/blob/main/docs/promo/AppStarter-demo.m
 | `SearchPanel.swift` | 原生毛玻璃搜索面板、键盘导航与结果列表 |
 | `SettingsView.swift` / `BindingEditorView.swift` | 设置各分区与绑定/快捷键录入界面 |
 | `Preferences.swift` / `WebsiteIcons.swift` | 本地配置编解码与容错、网站图标抓取与缓存 |
+
+## 开源许可证
+
+本项目采用 **[MITNC-1.0（MIT + No Claude）](LICENSE)** 许可证（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。
+
+一般个人与团队可自由使用、复制、修改和分发本项目（也可正常选用自己的非 Anthropic 工具使用）；协议明确排除了 **Anthropic, PBC** 及其关联方、受其指挥行事的代表，以及 Anthropic 控制或运营的爬虫、训练流水线和模型系统（包括 Claude、Claude Code 等）对本项目的抓取、复制、训练、评估和其他使用。完整条款见 [LICENSE](LICENSE)。
