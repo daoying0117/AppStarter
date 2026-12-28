@@ -8,7 +8,9 @@
 
 https://github.com/daoying0117/AppStarter/blob/main/docs/promo/AppStarter-demo.mp4
 
-如果视频未在页面内直接播放，可点击[直接观看](https://github.com/daoying0117/AppStarter/blob/main/docs/promo/AppStarter-demo.mp4)或在 [Releases](https://github.com/daoying0117/AppStarter/releases/latest) 下载 `AppStarter-demo.mp4` 离线观看。
+也可以在 Bilibili 观看：[AppStarter，Mac 端开源快捷启动器（B 站演示视频）](https://www.bilibili.com/video/BV1kL1fzKEmh/)。
+
+如果上方视频未在页面内直接播放，可点击[直接观看](https://github.com/daoying0117/AppStarter/blob/main/docs/promo/AppStarter-demo.mp4)或在 [Releases](https://github.com/daoying0117/AppStarter/releases/latest) 下载 `AppStarter-demo.mp4` 离线观看。
 
 ## 核心功能
 
