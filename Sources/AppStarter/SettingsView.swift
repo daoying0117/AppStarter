@@ -186,23 +186,28 @@ private struct AppBindingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                LauncherAppLabel(app: binding.app)
+                LauncherAppLabel(app: binding.app).opacity(binding.enabled ? 1 : 0.6)
                 Spacer(minLength: 8)
-                if !binding.enabled {
-                    Text("已停用").font(.caption).foregroundStyle(.secondary)
-                }
                 Button { edit(.edit(binding)) } label: { ShortcutBadge(title: binding.key.title) }
                     .buttonStyle(.borderless)
+                    .opacity(binding.enabled ? 1 : 0.65)
                     .help("修改快捷键")
                     .accessibilityLabel("修改 \(binding.app.name) 快捷键，当前为 \(binding.key.title)")
                 Menu {
-                    Button(binding.enabled ? "停用快捷键" : "启用快捷键", action: toggle)
+                    Button("修改快捷键…") { edit(.edit(binding)) }
                     Button("重新选择应用…") { edit(.replace(binding)) }
                     Button("删除绑定", role: .destructive, action: remove)
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .accessibilityLabel("\(binding.app.name) 的绑定操作")
+                Toggle("\(binding.app.name) 快捷键开关", isOn: Binding(
+                    get: { binding.enabled },
+                    set: { _ in toggle() }))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help(binding.enabled ? "点击停用快捷键" : "点击启用快捷键")
             }
             if let issue {
                 Label(issue, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary)
@@ -244,21 +249,25 @@ private struct WebsiteSettings: View {
                             SettingsRow(icon: "globe", title: binding.url.host() ?? binding.url.absoluteString,
                                         detail: binding.url.absoluteString, detailLineLimit: 1,
                                         siteURL: binding.url) {
-                                if !binding.enabled {
-                                    Text("已停用").font(.caption).foregroundStyle(.secondary)
-                                }
                                 Button { edit(.editWebsite(binding)) } label: { ShortcutBadge(title: binding.key.title) }
                                     .buttonStyle(.borderless)
+                                    .opacity(binding.enabled ? 1 : 0.65)
                                     .help("编辑网址和快捷键")
                                     .accessibilityLabel("编辑网站绑定，当前快捷键为 \(binding.key.title)")
                                 Menu {
                                     Button("编辑绑定…") { edit(.editWebsite(binding)) }
-                                    Button(binding.enabled ? "停用快捷键" : "启用快捷键") { model.toggleWebsite(binding.id) }
                                     Button("删除绑定", role: .destructive) { model.removeWebsite(binding.id) }
                                 } label: { Image(systemName: "ellipsis.circle") }
                                 .menuStyle(.borderlessButton)
                                 .fixedSize()
                                 .accessibilityLabel("网站绑定操作")
+                                Toggle("网站快捷键开关", isOn: Binding(
+                                    get: { binding.enabled },
+                                    set: { _ in model.toggleWebsite(binding.id) }))
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                                    .help(binding.enabled ? "点击停用快捷键" : "点击启用快捷键")
                             }
                             if let error = model.shortcutErrors[.website(binding.id)] {
                                 Label(error, systemImage: "exclamationmark.circle")
