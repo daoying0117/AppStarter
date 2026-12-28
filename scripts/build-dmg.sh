@@ -14,9 +14,10 @@ for arch in arm64 x86_64; do
     install -m 755 "$bin_dir/AppStarter" "$stage/AppStarter-$arch"
 done
 
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create "$stage/AppStarter-arm64" "$stage/AppStarter-x86_64" -output "$app/Contents/MacOS/AppStarter"
 install -m 644 Config/Info.plist "$app/Contents/Info.plist"
+install -m 644 Config/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 lipo "$app/Contents/MacOS/AppStarter" -verify_arch arm64 x86_64
 codesign --force --sign - "$app"
 codesign --verify --strict --all-architectures "$app"

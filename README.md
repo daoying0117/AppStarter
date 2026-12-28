@@ -4,13 +4,17 @@ macOS 菜单栏启动器。给常用应用绑定全局快捷键，或打开毛�
 
 ## 安装
 
-1. 从此仓库的 **Releases** 下载 `AppStarter-0.1.0-macOS-universal.dmg`。
+1. 从此仓库的 **Releases** 下载对应版本的 `AppStarter-*-macOS-universal.dmg`。
 2. 打开 DMG，把 `AppStarter.app` 拖入「应用程序」。
 3. 从菜单栏进入「设置」，录入搜索快捷键，或为常用应用添加绑定。
 
 支持 macOS 14 及以上的 Apple Silicon 和 Intel Mac。首版采用临时签名，尚未经过 Apple 公证。如首次启动出现系统拦截，请参阅 [Apple 的打开应用说明](https://support.apple.com/zh-cn/102445)。
 
 搜索中用 ↑↓ 选择、Return 打开、Esc 关闭。快捷键和最近使用记录保存在本机。
+
+在「设置 → 网站直达」添加网址和快捷键，即可用系统默认浏览器打开，也能在搜索面板直接搜到并打开网站。省略协议时默认使用 HTTPS。
+
+搜索支持中文名称、拼音全拼与首字母（如 `weixin`、`wx`），以及英文名称和单词首字母。
 
 ## 截图
 

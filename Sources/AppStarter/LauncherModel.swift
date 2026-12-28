@@ -2,20 +2,6 @@ import AppKit
 import ServiceManagement
 import UniformTypeIdentifiers
 
-struct AppBinding: Codable, Identifiable {
-    let id: UUID
-    var app: InstalledApp
-    var key: HotKey
-    var enabled = true
-}
-
-struct Preferences: Codable {
-    var searchKey: HotKey?
-    var bindings: [AppBinding] = []
-    var customApps: [URL] = []
-    var recent: [URL] = []
-}
-
 @MainActor
 final class LauncherModel: ObservableObject {
     @Published private(set) var preferences: Preferences
@@ -32,13 +18,23 @@ final class LauncherModel: ObservableObject {
     private var lastScan: Date?
     private var opening: Set<URL> = []
     private var customAppsGeneration = 0
+    var loadError: String?
     var onError: ((String) -> Void)?
     var beforeActivation: (() -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        preferences = defaults.data(forKey: settingsKey)
-            .flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences()
+        if let data = defaults.data(forKey: settingsKey) {
+            if let decoded = try? JSONDecoder().decode(Preferences.self, from: data) {
+                preferences = decoded
+            } else {
+                defaults.set(data, forKey: "AppStarter.preferences.corruptedBackup")
+                preferences = Preferences()
+                loadError = "原有设置文件无法读取，已将原始数据备份。当前按默认设置启动。"
+            }
+        } else {
+            preferences = Preferences()
+        }
     }
 
     func restoreHotKeys() {
@@ -47,6 +43,9 @@ final class LauncherModel: ObservableObject {
         for binding in preferences.bindings where binding.enabled {
             restore(binding.key, for: .launch(binding.id))
         }
+        for binding in preferences.websites where binding.enabled {
+            restore(binding.key, for: .website(binding.id))
+        }
     }
 
     private func restore(_ key: HotKey, for action: ShortcutAction) {
@@ -54,28 +53,45 @@ final class LauncherModel: ObservableObject {
         catch { shortcutErrors[action] = error.localizedDescription }
     }
 
-    func saveShortcut(_ key: HotKey, for action: ShortcutAction, app: InstalledApp? = nil) throws {
-        if action != .search, preferences.searchKey?.matches(key) == true {
-            throw HotKeyError.duplicate
-        }
-        if preferences.bindings.contains(where: { .launch($0.id) != action && $0.key.matches(key) }) {
-            throw HotKeyError.duplicate
-        }
+    func saveSearchShortcut(_ key: HotKey) throws {
+        try registerShortcut(key, for: .search)
+        preferences.searchKey = key
+        shortcutChanged(.search)
+    }
 
-        switch action {
-        case .search:
-            try hotKeys.assign(key, to: action)
-            preferences.searchKey = key
-        case .launch(let id):
-            if let index = preferences.bindings.firstIndex(where: { $0.id == id }) {
-                if preferences.bindings[index].enabled { try hotKeys.assign(key, to: action) }
-                preferences.bindings[index].key = key
-            } else if let app {
-                try hotKeys.assign(key, to: action)
-                preferences.bindings.append(AppBinding(id: id, app: app, key: key))
-            }
+    func saveAppShortcut(_ key: HotKey, id: UUID, app: InstalledApp) throws {
+        let action = ShortcutAction.launch(id)
+        let index = preferences.bindings.firstIndex { $0.id == id }
+        try registerShortcut(key, for: action, enabled: index.map { preferences.bindings[$0].enabled } ?? true)
+        if let index {
+            preferences.bindings[index].key = key
+        } else {
+            preferences.bindings.append(AppBinding(id: id, app: app, key: key))
         }
+        shortcutChanged(action)
+    }
 
+    func saveWebsiteShortcut(_ key: HotKey, id: UUID, url: URL) throws {
+        let action = ShortcutAction.website(id)
+        let index = preferences.websites.firstIndex { $0.id == id }
+        let enabled = index.map { preferences.websites[$0].enabled } ?? true
+        try registerShortcut(key, for: action, enabled: enabled)
+        let binding = WebsiteBinding(id: id, url: url, key: key, enabled: enabled)
+        if let index {
+            preferences.websites[index] = binding
+        } else {
+            preferences.websites.append(binding)
+        }
+        shortcutChanged(action)
+        IconCache.shared.loadWebsiteIcon(for: url) { _ in }
+    }
+
+    private func registerShortcut(_ key: HotKey, for action: ShortcutAction, enabled: Bool = true) throws {
+        guard !preferences.usesShortcut(key, otherThan: action) else { throw HotKeyError.duplicate }
+        if enabled { try hotKeys.assign(key, to: action) }
+    }
+
+    private func shortcutChanged(_ action: ShortcutAction) {
         shortcutErrors[action] = nil
         persist()
     }
@@ -83,32 +99,50 @@ final class LauncherModel: ObservableObject {
     func removeSearchShortcut() {
         hotKeys.remove(.search)
         preferences.searchKey = nil
-        shortcutErrors[.search] = nil
-        persist()
+        shortcutChanged(.search)
     }
 
     func removeBinding(_ id: UUID) {
         hotKeys.remove(.launch(id))
         preferences.bindings.removeAll { $0.id == id }
-        shortcutErrors[.launch(id)] = nil
-        persist()
+        shortcutChanged(.launch(id))
+    }
+
+    func removeWebsite(_ id: UUID) {
+        hotKeys.remove(.website(id))
+        preferences.websites.removeAll { $0.id == id }
+        shortcutChanged(.website(id))
     }
 
     func toggleBinding(_ id: UUID) {
         guard let index = preferences.bindings.firstIndex(where: { $0.id == id }) else { return }
         let action = ShortcutAction.launch(id)
-        if preferences.bindings[index].enabled {
-            hotKeys.remove(action)
-        } else {
-            do { try hotKeys.assign(preferences.bindings[index].key, to: action) }
+        let enabled = !preferences.bindings[index].enabled
+        guard updateRegistration(for: action, key: preferences.bindings[index].key, enabled: enabled) else { return }
+        preferences.bindings[index].enabled = enabled
+        shortcutChanged(action)
+    }
+
+    func toggleWebsite(_ id: UUID) {
+        guard let index = preferences.websites.firstIndex(where: { $0.id == id }) else { return }
+        let action = ShortcutAction.website(id)
+        let enabled = !preferences.websites[index].enabled
+        guard updateRegistration(for: action, key: preferences.websites[index].key, enabled: enabled) else { return }
+        preferences.websites[index].enabled = enabled
+        shortcutChanged(action)
+    }
+
+    private func updateRegistration(for action: ShortcutAction, key: HotKey, enabled: Bool) -> Bool {
+        if enabled {
+            do { try hotKeys.assign(key, to: action) }
             catch {
                 shortcutErrors[action] = error.localizedDescription
-                return
+                return false
             }
+        } else {
+            hotKeys.remove(action)
         }
-        preferences.bindings[index].enabled.toggle()
-        shortcutErrors[action] = nil
-        persist()
+        return true
     }
 
     func replaceApp(for id: UUID, with app: InstalledApp) {
@@ -185,6 +219,19 @@ final class LauncherModel: ObservableObject {
     func openBinding(_ id: UUID) {
         guard let binding = preferences.bindings.first(where: { $0.id == id && $0.enabled }) else { return }
         open(binding.app)
+    }
+
+    func openWebsite(_ id: UUID) {
+        guard let binding = preferences.websites.first(where: { $0.id == id && $0.enabled }) else { return }
+        beforeActivation?()
+        if NSWorkspace.shared.open(binding.url) {
+            var recent = preferences.recent.filter { $0 != binding.url }
+            recent.insert(binding.url, at: 0)
+            preferences.recent = Array(recent.prefix(30))
+            persist()
+        } else {
+            onError?("无法打开网站。请检查系统的默认浏览器设置。")
+        }
     }
 
     func open(_ requested: InstalledApp) {

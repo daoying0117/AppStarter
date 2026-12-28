@@ -66,6 +66,7 @@ enum HotKeyError: LocalizedError {
 enum ShortcutAction: Hashable, Identifiable {
     case search
     case launch(UUID)
+    case website(UUID)
     var id: Self { self }
 }
 

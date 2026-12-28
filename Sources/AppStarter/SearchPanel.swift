@@ -18,11 +18,15 @@ final class SearchPanel: NSObject, NSWindowDelegate, NSSearchFieldDelegate, NSTa
     private let scroll = NSScrollView()
     private let emptyLabel = NSTextField(labelWithString: "")
     private lazy var browseButton = NSButton(title: "选择其他应用…", target: self, action: #selector(browse))
+    private static let websiteIcon: NSImage = {
+        let image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil) ?? NSImage()
+        image.size = NSSize(width: 22, height: 22)
+        return image
+    }()
     private var subscriptions: Set<AnyCancellable> = []
-    private var results: [InstalledApp] = []
+    private var results: [SearchItem] = []
     private var duplicateNames: Set<String> = []
-    private var shortcutLabels: [URL: String] = [:]
-    private var icons: [URL: NSImage] = [:]
+    private var shortcutLabels: [String: String] = [:]
     private weak var previousWindow: NSWindow?
     private var previousApp: NSRunningApplication?
 
@@ -30,15 +34,21 @@ final class SearchPanel: NSObject, NSWindowDelegate, NSSearchFieldDelegate, NSTa
         self.model = model
         super.init()
         build()
+        rebuildDerivedData()
         model.$catalog.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
-            self?.icons.removeAll(keepingCapacity: true)
-            self?.updateResults(preserveSelection: true)
-        }.store(in: &subscriptions)
-        model.$refreshed.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
-            self?.updateResults(preserveSelection: true)
+            guard let self else { return }
+            self.rebuildDerivedData()
+            self.updateResults(preserveSelection: true)
         }.store(in: &subscriptions)
         model.$preferences.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
-            self?.updateResults(preserveSelection: true)
+            guard let self else { return }
+            self.rebuildShortcutLabels()
+            self.updateResults(preserveSelection: true)
+        }.store(in: &subscriptions)
+        model.$shortcutErrors.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self else { return }
+            self.rebuildShortcutLabels()
+            self.updateResults(preserveSelection: true)
         }.store(in: &subscriptions)
     }
 
@@ -102,7 +112,7 @@ final class SearchPanel: NSObject, NSWindowDelegate, NSSearchFieldDelegate, NSTa
         let backdrop = FrostedBackdrop()
         panel.contentView = backdrop
 
-        search.placeholderString = "搜索应用名称"
+        search.placeholderString = "搜索应用或网站"
         search.controlSize = .large
         search.font = .systemFont(ofSize: 17, weight: .medium)
         search.sendsSearchStringImmediately = true
@@ -188,22 +198,39 @@ final class SearchPanel: NSObject, NSWindowDelegate, NSSearchFieldDelegate, NSTa
         return hint
     }
 
+    private func rebuildDerivedData() {
+        duplicateNames = Set(Dictionary(grouping: model.catalog.apps, by: \.name)
+            .filter { $0.value.count > 1 }.keys)
+        rebuildShortcutLabels()
+    }
+
+    private func rebuildShortcutLabels() {
+        var labels: [String: String] = [:]
+        for binding in model.preferences.bindings where binding.enabled {
+            if model.shortcutErrors[.launch(binding.id)] == nil {
+                labels[SearchItem.appID(binding.app.url)] = binding.key.title
+            }
+        }
+        for binding in model.preferences.websites where binding.enabled {
+            if model.shortcutErrors[.website(binding.id)] == nil {
+                labels[SearchItem.websiteID(binding.id)] = binding.key.title
+            }
+        }
+        shortcutLabels = labels
+    }
+
     private func updateResults(preserveSelection: Bool = false) {
         guard panel.isVisible else { return }
         let previous = preserveSelection && results.indices.contains(table.selectedRow)
-            ? results[table.selectedRow].url : nil
-        results = model.catalog.search(search.stringValue, recent: model.preferences.recent)
-        duplicateNames = Set(Dictionary(grouping: model.catalog.apps, by: \.name)
-            .filter { $0.value.count > 1 }.keys)
-        shortcutLabels = Dictionary(model.preferences.bindings.filter {
-            $0.enabled && model.shortcutErrors[.launch($0.id)] == nil
-        }.map { ($0.app.url, $0.key.title) }, uniquingKeysWith: { first, _ in first })
+            ? results[table.selectedRow].id : nil
+        results = model.catalog.searchItems(search.stringValue, recent: model.preferences.recent,
+                                            websites: model.preferences.websites)
         table.reloadData()
         scroll.isHidden = results.isEmpty
         emptyLabel.superview?.isHidden = !results.isEmpty
-        emptyLabel.stringValue = model.refreshed ? "没有找到匹配的应用" : "正在查找本机应用…"
+        emptyLabel.stringValue = model.refreshed ? "没有找到匹配的应用或网站" : "正在查找本机应用…"
         if !results.isEmpty {
-            let index = results.firstIndex(where: { $0.url == previous }) ?? 0
+            let index = results.firstIndex(where: { $0.id == previous }) ?? 0
             table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
             table.scrollRowToVisible(index)
         }
@@ -239,13 +266,33 @@ final class SearchPanel: NSObject, NSWindowDelegate, NSSearchFieldDelegate, NSTa
     func numberOfRows(in tableView: NSTableView) -> Int { results.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let app = results[row]
+        let item = results[row]
         let identifier = NSUserInterfaceItemIdentifier("AppResult")
         let cell = (tableView.makeView(withIdentifier: identifier, owner: nil) as? AppResultCell) ?? AppResultCell()
         cell.identifier = identifier
-        if icons[app.url] == nil { icons[app.url] = NSWorkspace.shared.icon(forFile: app.url.path) }
-        cell.configure(app: app, icon: icons[app.url], showsFolder: duplicateNames.contains(app.name),
-                       shortcut: shortcutLabels[app.url])
+        switch item {
+        case .app(let app):
+            let icon = IconCache.shared.cachedIcon(for: app.url)
+            if icon == nil {
+                IconCache.shared.loadIcon(for: app.url) { [weak self] _ in
+                    guard let self, let index = self.results.firstIndex(of: item) else { return }
+                    self.table.reloadData(forRowIndexes: IndexSet(integer: index), columnIndexes: IndexSet(integer: 0))
+                }
+            }
+            cell.configure(title: app.name,
+                           subtitle: duplicateNames.contains(app.name) ? app.folder : nil,
+                           icon: icon, shortcut: shortcutLabels[item.id])
+        case .website(let website):
+            let cached = IconCache.shared.cachedWebsiteIcon(for: website.url)
+            if cached == nil {
+                IconCache.shared.loadWebsiteIcon(for: website.url) { [weak self] loaded in
+                    guard loaded != nil, let self, let index = self.results.firstIndex(of: item) else { return }
+                    self.table.reloadData(forRowIndexes: IndexSet(integer: index), columnIndexes: IndexSet(integer: 0))
+                }
+            }
+            cell.configure(title: website.title, subtitle: website.url.absoluteString,
+                           icon: cached ?? Self.websiteIcon, shortcut: shortcutLabels[item.id])
+        }
         return cell
     }
 
@@ -253,9 +300,12 @@ final class SearchPanel: NSObject, NSWindowDelegate, NSSearchFieldDelegate, NSTa
 
     private func open(row: Int) {
         guard results.indices.contains(row) else { return }
-        let app = results[row]
+        let item = results[row]
         dismiss()
-        model.open(app)
+        switch item {
+        case .app(let app): model.open(app)
+        case .website(let website): model.openWebsite(website.id)
+        }
     }
 
     @objc private func browse() {
@@ -271,31 +321,40 @@ private final class AppResultCell: NSTableCellView {
     private let name = NSTextField(labelWithString: "")
     private let folder = NSTextField(labelWithString: "")
     private let binding = SearchKeycap()
+    private let titles = NSStackView()
+    private lazy var shortcutGap = titles.trailingAnchor.constraint(
+        lessThanOrEqualTo: binding.leadingAnchor, constant: -LauncherAppearance.rowSpacing)
 
     init() {
         super.init(frame: .zero)
         icon.imageScaling = .scaleProportionallyUpOrDown
         name.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
         name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         folder.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         folder.textColor = .secondaryLabelColor
         folder.lineBreakMode = .byTruncatingMiddle
+        folder.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let titles = NSStackView(views: [name, folder])
+        titles.addArrangedSubview(name)
+        titles.addArrangedSubview(folder)
         titles.orientation = .vertical
         titles.alignment = .leading
         titles.spacing = 3
-        let row = NSStackView(views: [icon, titles, binding])
-        row.spacing = LauncherAppearance.rowSpacing
-        row.alignment = .centerY
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        for view in [icon, titles, binding] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: LauncherAppearance.appIconSize),
-            icon.heightAnchor.constraint(equalToConstant: LauncherAppearance.appIconSize)
+            icon.heightAnchor.constraint(equalToConstant: LauncherAppearance.appIconSize),
+            titles.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: LauncherAppearance.rowSpacing),
+            titles.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            titles.centerYAnchor.constraint(equalTo: centerYAnchor),
+            binding.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            binding.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
         textField = name
         imageView = icon
@@ -303,15 +362,18 @@ private final class AppResultCell: NSTableCellView {
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(app: InstalledApp, icon: NSImage?, showsFolder: Bool, shortcut: String?) {
+    func configure(title: String, subtitle: String?, icon: NSImage?, shortcut: String?) {
         self.icon.image = icon
-        name.stringValue = app.name
-        folder.stringValue = app.folder
-        folder.isHidden = !showsFolder
+        name.stringValue = title
+        folder.stringValue = subtitle ?? ""
+        folder.isHidden = subtitle == nil
         binding.title = shortcut ?? ""
         binding.isHidden = shortcut == nil
-        setAccessibilityLabel(([app.name] + (showsFolder ? [app.folder] : []) + [shortcut].compactMap { $0 })
-            .joined(separator: "，"))
+        shortcutGap.isActive = shortcut != nil
+        var spoken = [title]
+        if let subtitle { spoken.append(subtitle) }
+        if let shortcut { spoken.append(shortcut) }
+        setAccessibilityLabel(spoken.joined(separator: "，"))
     }
 }
 

@@ -33,10 +33,29 @@ struct InstalledApp: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+enum SearchItem: Equatable, Identifiable {
+    case app(InstalledApp)
+    case website(WebsiteBinding)
+
+    var id: String {
+        switch self {
+        case .app(let app): return Self.appID(app.url)
+        case .website(let website): return Self.websiteID(website.id)
+        }
+    }
+
+    static func appID(_ url: URL) -> String { "app:\(url.path)" }
+    static func websiteID(_ id: UUID) -> String { "website:\(id.uuidString)" }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+}
+
 struct AppCatalog: Sendable {
     private struct Entry: Sendable {
         let app: InstalledApp
         let names: [String]
+        let fullSpellings: [String]
+        let initials: [String]
         let identifier: String
     }
 
@@ -46,8 +65,12 @@ struct AppCatalog: Sendable {
     init(apps: [InstalledApp] = []) {
         self.apps = apps.sorted(by: Self.ordered)
         entries = self.apps.map { app in
-            Entry(app: app, names: [Self.normalized(app.name), Self.normalized(app.fileName)],
-                  identifier: Self.normalized(app.bundleID))
+            let spellings = [app.name, app.fileName].map(Self.spellings(for:))
+            return Entry(app: app,
+                         names: [Self.normalized(app.name), Self.normalized(app.fileName)],
+                         fullSpellings: spellings.map(\.full),
+                         initials: spellings.map(\.initials),
+                         identifier: Self.normalized(app.bundleID))
         }
     }
 
@@ -73,22 +96,43 @@ struct AppCatalog: Sendable {
     }
 
     func search(_ input: String, recent: [URL], limit: Int = 60) -> [InstalledApp] {
+        searchItems(input, recent: recent, websites: [], limit: limit).compactMap {
+            if case .app(let app) = $0 { return app }
+            return nil
+        }
+    }
+
+    func searchItems(_ input: String, recent: [URL], websites: [WebsiteBinding], limit: Int = 60) -> [SearchItem] {
         let query = Self.normalized(input.trimmingCharacters(in: .whitespacesAndNewlines))
         let recency = Dictionary(recent.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-        return entries.compactMap { entry -> (InstalledApp, Int, Int)? in
+        var matches: [(item: SearchItem, rank: Int, recency: Int, name: String, path: String)] = []
+
+        for entry in entries {
             let rank: Int
             if query.isEmpty { rank = 0 }
-            else if entry.names.contains(query) { rank = 0 }
-            else if entry.names.contains(where: { $0.hasPrefix(query) }) { rank = 1 }
-            else if entry.names.contains(where: { $0.contains(query) }) { rank = 2 }
-            else if entry.identifier.contains(query) { rank = 3 }
-            else { return nil }
-            return (entry.app, rank, recency[entry.app.url, default: Int.max])
-        }.sorted { left, right in
-            if left.1 != right.1 { return left.1 < right.1 }
-            if left.2 != right.2 { return left.2 < right.2 }
-            return Self.ordered(left.0, right.0)
-        }.prefix(limit).map(\.0)
+            else if let matched = Self.rank(entry, query: query) { rank = matched }
+            else { continue }
+            matches.append((.app(entry.app), rank, recency[entry.app.url, default: Int.max], entry.app.name, entry.app.url.path))
+        }
+
+        for website in websites where website.enabled {
+            let title = Self.normalized(website.title)
+            let address = Self.normalized(website.url.absoluteString)
+            let rank: Int
+            if query.isEmpty { rank = 1 }
+            else if title == query || address == query { rank = 0 }
+            else if title.hasPrefix(query) { rank = 1 }
+            else if title.contains(query) { rank = 2 }
+            else if address.contains(query) { rank = 3 }
+            else { continue }
+            matches.append((.website(website), rank, recency[website.url, default: Int.max], website.title, website.url.absoluteString))
+        }
+
+        return matches.sorted { left, right in
+            if left.rank != right.rank { return left.rank < right.rank }
+            if left.recency != right.recency { return left.recency < right.recency }
+            return Self.ordered(name: left.name, path: left.path, name: right.name, path: right.path)
+        }.prefix(limit).map(\.item)
     }
 
     func relocated(_ app: InstalledApp) -> InstalledApp? {
@@ -100,13 +144,38 @@ struct AppCatalog: Sendable {
         return found
     }
 
+    private static func rank(_ entry: Entry, query: String) -> Int? {
+        if entry.names.contains(query) { return 0 }
+        if entry.names.contains(where: { $0.hasPrefix(query) }) { return 1 }
+        if entry.names.contains(where: { $0.contains(query) }) { return 2 }
+        if entry.fullSpellings.contains(where: { $0.hasPrefix(query) }) || entry.initials.contains(where: { $0.hasPrefix(query) }) { return 3 }
+        if entry.identifier.contains(query) { return 4 }
+        return nil
+    }
+
+    private static func spellings(for value: String) -> (full: String, initials: String) {
+        let mutable = NSMutableString(string: value)
+        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        let folded = (mutable as String).folding(options: [.diacriticInsensitive], locale: nil).lowercased()
+        let allowed = CharacterSet.alphanumerics
+        let tokens = folded.split(whereSeparator: { $0.isWhitespace }).map { token in
+            String(token.unicodeScalars.filter { allowed.contains($0) })
+        }.filter { !$0.isEmpty }
+        return (tokens.joined(), tokens.compactMap(\.first).map(String.init).joined())
+    }
+
     private static func normalized(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: .current)
     }
 
     private static func ordered(_ left: InstalledApp, _ right: InstalledApp) -> Bool {
-        let result = left.name.localizedStandardCompare(right.name)
+        ordered(name: left.name, path: left.url.path, name: right.name, path: right.url.path)
+    }
+
+    private static func ordered(name leftName: String, path leftPath: String,
+                                name rightName: String, path rightPath: String) -> Bool {
+        let result = leftName.localizedStandardCompare(rightName)
         if result != .orderedSame { return result == .orderedAscending }
-        return left.url.path < right.url.path
+        return leftPath < rightPath
     }
 }

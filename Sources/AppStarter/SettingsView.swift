@@ -3,11 +3,24 @@ import SwiftUI
 
 private enum SettingsSection: String, CaseIterable, Identifiable {
     case shortcuts
+    case websites
     case general
 
     var id: Self { self }
-    var title: String { self == .shortcuts ? "快捷键" : "通用" }
-    var icon: String { self == .shortcuts ? "keyboard" : "gearshape" }
+    var title: String {
+        switch self {
+        case .shortcuts: "快捷键"
+        case .websites: "网站直达"
+        case .general: "通用"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .shortcuts: "keyboard"
+        case .websites: "globe"
+        case .general: "gearshape"
+        }
+    }
 }
 
 struct SettingsView: View {
@@ -29,6 +42,8 @@ struct SettingsView: View {
                     switch current {
                     case .shortcuts:
                         ShortcutSettings(model: model, trySearch: trySearch) { editor = BindingEditor(mode: $0) }
+                    case .websites:
+                        WebsiteSettings(model: model) { editor = BindingEditor(mode: $0) }
                     case .general:
                         GeneralSettings(model: model)
                     }
@@ -202,6 +217,64 @@ private struct AppBindingRow: View {
     }
 }
 
+private struct WebsiteSettings: View {
+    @ObservedObject var model: LauncherModel
+    let edit: (BindingEditor.Mode) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("用全局快捷键在默认浏览器中打开网站。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button { edit(.addWebsite) } label: { Label("添加网站", systemImage: "plus") }
+            }
+            LauncherCard {
+                if model.preferences.websites.isEmpty {
+                    SettingsRow(icon: "globe", title: "还没有网站绑定", detail: "输入网址并录入一个组合键。") {
+                        EmptyView()
+                    }
+                } else {
+                    ForEach(model.preferences.websites) { binding in
+                        VStack(alignment: .leading, spacing: 0) {
+                            if binding.id != model.preferences.websites.first?.id {
+                                Divider().padding(.horizontal, LauncherAppearance.inset)
+                            }
+                            SettingsRow(icon: "globe", title: binding.url.host() ?? binding.url.absoluteString,
+                                        detail: binding.url.absoluteString, detailLineLimit: 1,
+                                        siteURL: binding.url) {
+                                if !binding.enabled {
+                                    Text("已停用").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Button { edit(.editWebsite(binding)) } label: { ShortcutBadge(title: binding.key.title) }
+                                    .buttonStyle(.borderless)
+                                    .help("编辑网址和快捷键")
+                                    .accessibilityLabel("编辑网站绑定，当前快捷键为 \(binding.key.title)")
+                                Menu {
+                                    Button("编辑绑定…") { edit(.editWebsite(binding)) }
+                                    Button(binding.enabled ? "停用快捷键" : "启用快捷键") { model.toggleWebsite(binding.id) }
+                                    Button("删除绑定", role: .destructive) { model.removeWebsite(binding.id) }
+                                } label: { Image(systemName: "ellipsis.circle") }
+                                .menuStyle(.borderlessButton)
+                                .fixedSize()
+                                .accessibilityLabel("网站绑定操作")
+                            }
+                            if let error = model.shortcutErrors[.website(binding.id)] {
+                                Label(error, systemImage: "exclamationmark.circle")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, LauncherAppearance.inset)
+                                    .padding(.bottom, LauncherAppearance.inset)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct GeneralSettings: View {
     @ObservedObject var model: LauncherModel
 
@@ -253,19 +326,27 @@ private struct SettingsRow<Actions: View>: View {
     let icon: String
     let title: String
     let detail: String
+    var detailLineLimit: Int? = nil
+    var siteURL: URL? = nil
     @ViewBuilder let actions: Actions
 
     var body: some View {
         HStack(spacing: LauncherAppearance.rowSpacing) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 32, height: 32)
-                .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
+            if let siteURL {
+                WebsiteIconView(url: siteURL, size: 32)
+            } else {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 32, height: 32)
+                    .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.medium))
                 Text(detail).font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(detailLineLimit)
+                    .truncationMode(.middle)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)

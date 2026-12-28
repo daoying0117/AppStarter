@@ -4,6 +4,7 @@ import SwiftUI
 struct BindingEditor: Identifiable {
     enum Mode {
         case add, replace(AppBinding), search, edit(AppBinding)
+        case addWebsite, editWebsite(WebsiteBinding)
     }
 
     let id = UUID()
@@ -15,6 +16,8 @@ struct BindingEditor: Identifiable {
         case .replace: "重新选择应用"
         case .search: "搜索快捷键"
         case .edit: "修改应用快捷键"
+        case .addWebsite: "添加网站快捷键"
+        case .editWebsite: "编辑网站快捷键"
         }
     }
 }
@@ -23,7 +26,10 @@ struct BindingEditorView: View {
     @ObservedObject var model: LauncherModel
     let editor: BindingEditor
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var addressFocused: Bool
     @State private var selected: InstalledApp?
+    @State private var address = ""
+    @State private var website: URL?
     @State private var candidate: HotKey?
     @State private var monitor: Any?
     @State private var error: String?
@@ -33,8 +39,28 @@ struct BindingEditorView: View {
         switch editor.mode {
         case .add: selected == nil
         case .replace: true
-        case .search, .edit: false
+        case .search, .edit, .addWebsite, .editWebsite: false
         }
+    }
+
+    private var isWebsiteEditor: Bool {
+        switch editor.mode {
+        case .addWebsite, .editWebsite: true
+        default: false
+        }
+    }
+
+    private var enteringWebsite: Bool { isWebsiteEditor && website == nil }
+
+    private var existingWebsite: WebsiteBinding? {
+        if case .editWebsite(let binding) = editor.mode { return binding }
+        return nil
+    }
+
+    private var instruction: String {
+        if choosingApp { return "选择要打开或切换的应用。" }
+        if enteringWebsite { return "输入要用默认浏览器打开的网址。" }
+        return "按下要使用的组合键。"
     }
 
     var body: some View {
@@ -42,12 +68,18 @@ struct BindingEditorView: View {
             VStack(alignment: .leading, spacing: LauncherAppearance.inset) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(editor.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    Text(choosingApp ? "选择要打开或切换的应用。" : "按下要使用的组合键。")
+                    Text(instruction)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 if choosingApp {
                     ApplicationPicker(model: model, select: select)
+                } else if enteringWebsite {
+                    TextField("网址", text: $address, prompt: Text("example.com"))
+                        .textFieldStyle(.roundedBorder)
+                        .focused($addressFocused)
+                        .autocorrectionDisabled()
+                        .onSubmit(confirmAddress)
                 } else {
                     recorder
                 }
@@ -65,11 +97,18 @@ struct BindingEditorView: View {
                     Button("浏览其他应用…") {
                         if let app = model.chooseApp() { select(app) }
                     }
+                } else if isWebsiteEditor && !enteringWebsite {
+                    Button("返回网址", action: editAddress)
                 }
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                if !choosingApp {
+                if enteringWebsite {
+                    Button("继续", action: confirmAddress)
+                        .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                } else if !choosingApp {
                     Button("保存", action: save).disabled(candidate == nil)
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
@@ -80,9 +119,16 @@ struct BindingEditorView: View {
         }
         .frame(width: 490)
         .background { FrostedWindowBackground().allowsHitTesting(false) }
+        .defaultFocus($addressFocused, true)
         .onAppear {
-            if choosingApp { model.refreshIfNeeded() }
-            else { beginCapture() }
+            if isWebsiteEditor {
+                address = existingWebsite?.url.absoluteString ?? ""
+                candidate = existingWebsite?.key
+            } else if choosingApp {
+                model.refreshIfNeeded()
+            } else {
+                beginCapture()
+            }
         }
         .onDisappear {
             endCapture()
@@ -99,6 +145,17 @@ struct BindingEditorView: View {
         LauncherCard {
             if let targetApp {
                 LauncherAppLabel(app: targetApp).padding(LauncherAppearance.inset)
+                Divider().padding(.horizontal, LauncherAppearance.inset)
+            }
+            if let website {
+                HStack(spacing: LauncherAppearance.rowSpacing) {
+                    WebsiteIconView(url: website, size: 24)
+                    Text(website.absoluteString)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(LauncherAppearance.inset)
                 Divider().padding(.horizontal, LauncherAppearance.inset)
             }
             VStack(spacing: 8) {
@@ -124,6 +181,24 @@ struct BindingEditorView: View {
         }
     }
 
+    private func confirmAddress() {
+        guard enteringWebsite else { return }
+        guard let url = WebsiteBinding.address(from: address) else {
+            error = "请输入有效的网址，例如 https://example.com。"
+            return
+        }
+        website = url
+        error = nil
+        beginCapture()
+    }
+
+    private func editAddress() {
+        endCapture()
+        resumeHotKeys()
+        website = nil
+        error = nil
+    }
+
     private func select(_ app: InstalledApp) {
         if case .replace(let binding) = editor.mode {
             model.replaceApp(for: binding.id, with: app)
@@ -138,6 +213,9 @@ struct BindingEditorView: View {
         guard monitor == nil else { return }
         model.hotKeys.suspend()
         didSuspend = true
+        let modifierKeyCodes: Set<UInt16> = [UInt16(kVK_Shift), UInt16(kVK_RightShift),
+            UInt16(kVK_Command), UInt16(kVK_RightCommand), UInt16(kVK_Option), UInt16(kVK_RightOption),
+            UInt16(kVK_Control), UInt16(kVK_RightControl), UInt16(kVK_Function), UInt16(kVK_CapsLock)]
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let consumed = MainActor.assumeIsolated {
                 guard event.window?.isSheet == true else { return false }
@@ -146,7 +224,7 @@ struct BindingEditorView: View {
                     dismiss()
                     return true
                 }
-                if event.isARepeat { return true }
+                if event.isARepeat || modifierKeyCodes.contains(event.keyCode) { return true }
                 if unmodified, [kVK_Return, kVK_Tab, kVK_Space, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) {
                     return false
                 }
@@ -179,9 +257,16 @@ struct BindingEditorView: View {
         resumeHotKeys()
         do {
             switch editor.mode {
-            case .search: try model.saveShortcut(candidate, for: .search)
-            case .edit(let binding): try model.saveShortcut(candidate, for: .launch(binding.id))
-            case .add: try model.saveShortcut(candidate, for: .launch(editor.id), app: selected)
+            case .search:
+                try model.saveSearchShortcut(candidate)
+            case .edit(let binding):
+                try model.saveAppShortcut(candidate, id: binding.id, app: binding.app)
+            case .add:
+                guard let selected else { return }
+                try model.saveAppShortcut(candidate, id: editor.id, app: selected)
+            case .addWebsite, .editWebsite:
+                guard let website else { return }
+                try model.saveWebsiteShortcut(candidate, id: existingWebsite?.id ?? editor.id, url: website)
             case .replace: return
             }
             dismiss()

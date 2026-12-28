@@ -23,11 +23,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
         model.onError = { [weak self] message in self?.presentError(message) }
+        if let loadError = model.loadError {
+            model.loadError = nil
+            model.onError?(loadError)
+        }
         model.beforeActivation = { [weak self] in self?.searchPanel.dismiss() }
         model.hotKeys.onRelease = { [weak self] action in
             switch action {
             case .search: self?.showSearch()
             case .launch(let id): self?.model.openBinding(id)
+            case .website(let id): self?.model.openWebsite(id)
             }
         }
         model.restoreHotKeys()
@@ -68,7 +73,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let applicationItem = NSMenuItem()
         let applicationMenu = NSMenu(title: "应用启动器")
-        for existing in menu.items.dropFirst().filter({ !$0.isSeparatorItem }) {
+        for existing in menu.items.prefix(2).filter({ !$0.isSeparatorItem }) {
             if let copy = existing.copy() as? NSMenuItem { applicationMenu.addItem(copy) }
         }
         applicationItem.submenu = applicationMenu
